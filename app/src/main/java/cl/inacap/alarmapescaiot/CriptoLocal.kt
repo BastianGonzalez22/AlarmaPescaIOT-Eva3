@@ -25,8 +25,6 @@ object CriptoLocal {
     private const val PREFIJO = "aes1:"
     private const val TRANSFORMACION = "AES/GCM/NoPadding"
 
-    // Clave compartida con el servidor para verificar la firma HMAC-SHA256 de la sincronización.
-    private val CLAVE_HMAC_SERVIDOR = "AlarmaPescaIoT-HMAC-2026-clave-compartida-32B".toByteArray(Charsets.UTF_8)
 
     /** Obtiene (o crea la primera vez) la clave AES-256 del Android Keystore. */
     private fun clave(): SecretKey {
@@ -76,9 +74,9 @@ object CriptoLocal {
     }
 
     /** Firma HMAC-SHA256 (en hexadecimal) de los datos enviados al servidor. */
-    fun firmaServidor(datos: ByteArray): String {
+    fun firmaServidor(datos: ByteArray, clave: ByteArray): String {
         val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(CLAVE_HMAC_SERVIDOR, "HmacSHA256"))
+        mac.init(SecretKeySpec(clave, "HmacSHA256"))
         return mac.doFinal(datos).joinToString("") { "%02x".format(it) }
     }
 }

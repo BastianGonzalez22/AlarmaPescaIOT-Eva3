@@ -18,6 +18,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cl.inacap.alarmapescaiot.DatabaseHelper
 import cl.inacap.alarmapescaiot.SincronizadorExterno
+import cl.inacap.alarmapescaiot.ClavesSeguras
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -53,6 +56,16 @@ fun HistorialScreen(usuario: String, esAdmin: Boolean, onVolver: () -> Unit) {
     val alcance = rememberCoroutineScope()
     var url by rememberSaveable { mutableStateOf(SincronizadorExterno.url(contexto)) }
     var resultadoSync by remember { mutableStateOf(SincronizadorExterno.ultimoResultado(contexto)) }
+    var claveFirma by remember { mutableStateOf("") }
+    // Estado de lo pendiente (se refresca solo): cantidad, fallos seguidos y próximo reintento
+    var resumenSync by remember { mutableStateOf(SincronizadorExterno.resumenPendientes(contexto)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            resumenSync = SincronizadorExterno.resumenPendientes(contexto)
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
+    var hayClaveFirma by remember { mutableStateOf(ClavesSeguras.hayClaveHmac(contexto)) }
     val pendientes = remember(recarga) { bd.contarPendientesSync() }
 
     Scaffold(
@@ -98,22 +111,43 @@ fun HistorialScreen(usuario: String, esAdmin: Boolean, onVolver: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    // Clave de firma HMAC: la define el administrador, no está en el código
+                    OutlinedTextField(
+                        value = claveFirma,
+                        onValueChange = { claveFirma = it },
+                        label = { Text(if (hayClaveFirma) "Clave de firma HMAC (configurada)" else "Clave de firma HMAC (mín. 16)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
-                            resultadoSync = SincronizadorExterno.guardarUrl(contexto, url) ?: "Destino guardado"
-                        }) { Text("Guardar URL") }
+                            val errorUrl = SincronizadorExterno.guardarUrl(contexto, url)
+                            var r = errorUrl ?: "Destino guardado"
+                            if (errorUrl == null && claveFirma.isNotEmpty()) {
+                                val errorClave = ClavesSeguras.guardarClaveHmac(contexto, claveFirma)
+                                if (errorClave == null) {
+                                    hayClaveFirma = true
+                                    claveFirma = ""
+                                    r = "Destino y clave de firma guardados (cifrados)"
+                                } else r = errorClave
+                            }
+                            resultadoSync = r
+                        }) { Text("Guardar") }
                         Button(onClick = {
                             resultadoSync = "Sincronizando..."
                             alcance.launch {
-                                resultadoSync = SincronizadorExterno.sincronizar(contexto.applicationContext)
+                                resultadoSync = SincronizadorExterno.sincronizar(contexto.applicationContext, forzar = true)
                                 recarga++
                             }
                         }) { Text("Sincronizar ahora") }
                     }
                     Text(resultadoSync)
+                    Text(resumenSync, fontWeight = FontWeight.Bold)
                 }
             } else {
                 Text("Sincronización automática activa (configuración solo para ADMINISTRADOR)")
+                Text(resumenSync, fontWeight = FontWeight.Bold)
             }
 
             LazyColumn(

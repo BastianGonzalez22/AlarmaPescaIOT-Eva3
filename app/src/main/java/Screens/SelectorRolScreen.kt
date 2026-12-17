@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import cl.inacap.alarmapescaiot.BluetoothIoTManager
 import cl.inacap.alarmapescaiot.SecurityISO27400
 import cl.inacap.alarmapescaiot.DatabaseHelper
+import cl.inacap.alarmapescaiot.ClavesSeguras
+import androidx.compose.material3.OutlinedTextField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +56,12 @@ fun SelectorRolScreen(
     val contexto = LocalContext.current
     val bd = remember { DatabaseHelper(contexto) }
     var bloqueados by remember { mutableStateOf(bd.usuariosBloqueados()) }
+    var hayClave by remember { mutableStateOf(ClavesSeguras.hayClaveNodo(contexto)) }
+    var claveTexto by remember { mutableStateOf("") }
+    var mensajeClave by remember { mutableStateOf("") }
+    // Lo pendiente se conserva al alternar entre modos: se muestra para que el usuario lo sepa
+    val pendientesSync = remember { bd.contarPendientesSync() }
+    val pendientesNodo = remember { cl.inacap.alarmapescaiot.ColaNodoPersistente.pendientes(contexto) }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Seleccione el rol del equipo") }) }
@@ -124,6 +132,48 @@ fun SelectorRolScreen(
                         }) { Text("Desbloquear") }
                     }
                 }
+            }
+
+            if (pendientesSync > 0 || pendientesNodo > 0) {
+                Text(
+                    "Pendientes conservados: $pendientesSync registro(s) por sincronizar · " +
+                        "$pendientesNodo pique(s) del modo Nodo sin confirmar",
+                    color = Color(0xFFE65100)
+                )
+            }
+
+            // Clave del nodo: no está en el código; el Arduino la muestra por USB y el administrador la ingresa
+            Text(
+                if (hayClave) "Clave del nodo: configurada (guardada cifrada)" else "Clave del nodo: NO configurada",
+                fontWeight = FontWeight.Bold,
+                color = if (hayClave) Color(0xFF2E7D32) else Color(0xFFC62828)
+            )
+            if (esAdmin) {
+                OutlinedTextField(
+                    value = claveTexto,
+                    onValueChange = { claveTexto = it },
+                    label = { Text("Clave del nodo (Monitor Serie del Arduino)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val error = ClavesSeguras.guardarClaveNodo(contexto, claveTexto)
+                        if (error == null) {
+                            hayClave = true
+                            claveTexto = ""
+                            mensajeClave = "Clave guardada"
+                            bd.registrarEvento(usuario, "SEGURIDAD", "Administrador configuró la clave del nodo")
+                        } else mensajeClave = error
+                    }) { Text("Guardar clave") }
+                    OutlinedButton(onClick = {
+                        claveTexto = ClavesSeguras.generarClaveNodo()
+                        mensajeClave = "Clave aleatoria para modo Nodo: ingrese la misma en ambos teléfonos"
+                    }) { Text("Generar") }
+                }
+                if (mensajeClave.isNotEmpty()) Text(mensajeClave)
+            } else if (!hayClave) {
+                Text("Pida al ADMINISTRADOR que configure la clave del nodo", color = Color.Gray)
             }
 
             Button(onClick = onCerrarSesion, modifier = Modifier.fillMaxWidth()) {

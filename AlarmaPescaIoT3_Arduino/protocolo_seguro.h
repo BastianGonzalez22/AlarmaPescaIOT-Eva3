@@ -24,12 +24,12 @@
 #include <string.h>
 #include <stdlib.h>
 
-// Claves de 128 bits provisionadas en fábrica (deben ser IGUALES en la app).
-// Cambiar ambas antes de una instalación real.
-static const uint8_t K_ENC[16] = {0x3A,0x91,0x7F,0x2C,0x55,0xE0,0x14,0xB8,
-                                  0x6D,0x0F,0xA2,0x47,0xC9,0x33,0x8E,0x71};
-static const uint8_t K_MAC[16] = {0xB4,0x29,0xE6,0x0D,0x7A,0x58,0xC1,0x93,
-                                  0x2F,0x84,0x1B,0xD7,0x60,0xAE,0x35,0xF2};
+// Claves de sesión: NO están escritas en el código. Se derivan de la clave maestra del
+// nodo (16 bytes aleatorios generados en el primer encendido y guardados en la EEPROM)
+// con ps_configurarClave(). La app deriva las mismas a partir de la clave que ingresa
+// el administrador (ProtocoloSeguro.configurarClave).
+static uint8_t K_ENC[16];
+static uint8_t K_MAC[16];
 
 #define PS_MAX_PLANO   48   // bytes máximos de "TIPO|VALOR"
 #define PS_MAX_TRAMA  150   // caracteres máximos de una trama (sin '\n')
@@ -68,6 +68,22 @@ static uint64_t siphash24(const uint8_t key[16], const uint8_t *m, uint16_t len)
   v2 ^= 0xff;
   PS_SIPROUND; PS_SIPROUND; PS_SIPROUND; PS_SIPROUND;
   return v0 ^ v1 ^ v2 ^ v3;
+}
+
+// K = SipHash(maestra, "ETQ0") | SipHash(maestra, "ETQ1")  (cada salida de 8 bytes, little-endian)
+static void ps_derivar(const uint8_t maestra[16], const char *etq, uint8_t out[16]) {
+  uint8_t m[4];
+  memcpy(m, etq, 3);
+  for (uint8_t j = 0; j < 2; j++) {
+    m[3] = (uint8_t)('0' + j);
+    uint64_t h = siphash24(maestra, m, 4);
+    for (uint8_t i = 0; i < 8; i++) out[j * 8 + i] = (uint8_t)(h >> (8 * i));
+  }
+}
+
+static void ps_configurarClave(const uint8_t maestra[16]) {
+  ps_derivar(maestra, "ENC", K_ENC);
+  ps_derivar(maestra, "MAC", K_MAC);
 }
 
 // ------------------------------------------------------------- utilidades hex

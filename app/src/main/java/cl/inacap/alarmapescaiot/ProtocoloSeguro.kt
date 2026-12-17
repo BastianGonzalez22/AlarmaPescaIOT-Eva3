@@ -11,15 +11,32 @@ object ProtocoloSeguro {
     const val MAX_PLANO = 48
     const val MAX_TRAMA = 150
 
-    // Claves de 128 bits provisionadas en fábrica (iguales en el firmware del Arduino).
-    private val K_ENC = bytes(
-        0x3A, 0x91, 0x7F, 0x2C, 0x55, 0xE0, 0x14, 0xB8,
-        0x6D, 0x0F, 0xA2, 0x47, 0xC9, 0x33, 0x8E, 0x71
-    )
-    private val K_MAC = bytes(
-        0xB4, 0x29, 0xE6, 0x0D, 0x7A, 0x58, 0xC1, 0x93,
-        0x2F, 0x84, 0x1B, 0xD7, 0x60, 0xAE, 0x35, 0xF2
-    )
+    // Claves de sesión: NO están en el código. Se derivan de la clave maestra del nodo
+    // (generada por el Arduino y guardada cifrada en el teléfono) con configurarClave().
+    @Volatile private var K_ENC: ByteArray? = null
+    @Volatile private var K_MAC: ByteArray? = null
+
+    val claveConfigurada: Boolean get() = K_ENC != null && K_MAC != null
+
+    private fun kEnc() = K_ENC ?: throw IllegalStateException("Clave del nodo no configurada")
+    private fun kMac() = K_MAC ?: throw IllegalStateException("Clave del nodo no configurada")
+
+    /** Deriva K_ENC y K_MAC desde la clave maestra (32 hex). Igual que ps_configurarClave() del Arduino. */
+    fun configurarClave(hex32: String): Boolean {
+        if (hex32.length != 32 || !esHex(hex32)) return false
+        val maestra = ByteArray(16) { hex32.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        fun derivar(etiqueta: String): ByteArray {
+            val out = ByteArray(16)
+            for (j in 0..1) {
+                val h = sipHash24(maestra, (etiqueta + j).toByteArray(Charsets.US_ASCII))
+                for (i in 0 until 8) out[j * 8 + i] = (h ushr (8 * i)).toByte()
+            }
+            return out
+        }
+        K_ENC = derivar("ENC")
+        K_MAC = derivar("MAC")
+        return true
+    }
 
     private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
 
@@ -75,7 +92,7 @@ object ProtocoloSeguro {
         for (i in datos.indices) {
             if ((i and 7) == 0) {
                 nonce[9] = (i / 8).toByte()
-                ks = sipHash24(K_ENC, nonce)
+                ks = sipHash24(kEnc(), nonce)
             }
             datos[i] = (datos[i].toInt() xor (ks ushr (8 * (i and 7))).toInt()).toByte()
         }
@@ -88,7 +105,7 @@ object ProtocoloSeguro {
     }
 
     private fun mac(cabecera: String, dir: Char): String =
-        String.format("%016X", sipHash24(K_MAC, (cabecera + dir).toByteArray(Charsets.US_ASCII)))
+        String.format("%016X", sipHash24(kMac(), (cabecera + dir).toByteArray(Charsets.US_ASCII)))
 
     // -------------------------------------------------------------- construcción
     fun construir(sid: Long, seq: Long, dir: Char, plano: String): String {

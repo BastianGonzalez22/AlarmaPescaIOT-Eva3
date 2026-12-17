@@ -106,6 +106,33 @@ void cargarConfiguracion() {
   }
 }
 
+// Clave maestra del nodo en EEPROM (dir. 2 = marca 0x5C, dir. 3..18 = 16 bytes).
+// Se genera al azar la primera vez; nunca se envía por Bluetooth: solo se muestra por USB.
+const int EE_CLAVE_MARCA = 2;
+const int EE_CLAVE = 3;
+
+void cargarClaveNodo() {
+  uint8_t maestra[16];
+  if (EEPROM.read(EE_CLAVE_MARCA) != 0x5C) {
+    for (uint8_t i = 0; i < 16; i += 4) {
+      uint32_t r = aleatorio32();
+      memcpy(maestra + i, &r, 4);
+    }
+    for (uint8_t i = 0; i < 16; i++) EEPROM.update(EE_CLAVE + i, maestra[i]);
+    EEPROM.update(EE_CLAVE_MARCA, 0x5C);
+  }
+  for (uint8_t i = 0; i < 16; i++) maestra[i] = EEPROM.read(EE_CLAVE + i);
+  ps_configurarClave(maestra);
+  Serial.print(F("Clave del nodo (ingresar en la app como ADMINISTRADOR): "));
+  for (uint8_t i = 0; i < 16; i++) {
+    if (i > 0 && i % 2 == 0) Serial.print('-');
+    if (maestra[i] < 16) Serial.print('0');
+    Serial.print(maestra[i], HEX);
+  }
+  Serial.println();
+  memset(maestra, 0, sizeof(maestra));
+}
+
 void guardarUmbral(uint8_t u) {
   EEPROM.update(0, 0xA5);
   EEPROM.update(1, u);     
@@ -334,9 +361,7 @@ void leerBluetooth() {
 
 
 void setup() {
-#if DEBUG_USB
-  Serial.begin(9600);
-#endif
+  Serial.begin(9600);   // USB: también muestra la clave del nodo (nunca por Bluetooth)
   bt.begin(38400);
   pinMode(PIN_INCLINACION, INPUT_PULLUP);
 #if USAR_SW420
@@ -350,6 +375,7 @@ void setup() {
 #endif
 
   cargarConfiguracion();
+  cargarClaveNodo();
   bootId = (uint16_t)aleatorio32();
   if (bootId == 0) bootId = 1;
   encolarEvento(EVT_REINICIO);       

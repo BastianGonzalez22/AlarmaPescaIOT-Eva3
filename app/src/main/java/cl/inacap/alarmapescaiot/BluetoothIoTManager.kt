@@ -5,7 +5,11 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -49,7 +53,8 @@ fun EstadoConexion.descripcion(): String = when (this) {
     is EstadoConexion.Conectando -> "Conectando..."
     is EstadoConexion.Negociando -> "Enlace abierto: negociando sesión segura..."
     is EstadoConexion.Conectado -> "Conectado (cifrado v3): $dispositivo"
-    is EstadoConexion.Reconectando -> "Reconectando en $segundos s (intento $intento) · $motivo"
+    is EstadoConexion.Reconectando ->
+        if (segundos == 0) "En espera · $motivo" else "Reconectando en $segundos s (intento $intento) · $motivo"
     is EstadoConexion.Error -> "Error: $mensaje"
 }
 
@@ -79,6 +84,19 @@ class BluetoothIoTManager(private val context: Context) {
         const val TIMEOUT_HELLO_MS = 4000L
         const val MAX_HELLO = 3
         val ESPERAS_RECONEXION_S = intArrayOf(1, 2, 4, 8, 15, 30)
+        private const val PREFS = "bt_iot"
+        private const val ULTIMO_DISPOSITIVO = "ultimo_dispositivo"
+
+        @Volatile private var instancia: BluetoothIoTManager? = null
+
+        /**
+         * Una sola instancia para toda la app: la conexión y su estado sobreviven a rotaciones de
+         * pantalla, cambios de tema y al alternar entre pantallas (antes se creaba una por Activity).
+         */
+        fun obtener(context: Context): BluetoothIoTManager =
+            instancia ?: synchronized(this) {
+                instancia ?: BluetoothIoTManager(context.applicationContext).also { instancia = it }
+            }
     }
 
     var estado by mutableStateOf<EstadoConexion>(EstadoConexion.Desconectado)
@@ -115,6 +133,58 @@ class BluetoothIoTManager(private val context: Context) {
 
     val conectado: Boolean get() = estado is EstadoConexion.Conectado
 
+    // ---- Resiliencia: Bluetooth apagado / encendido por el usuario --------------------------
+    // Si el Bluetooth se apaga no se gastan reintentos: se queda "en espera" y al encenderse
+    // se reconecta de inmediato con la sesión segura nueva.
+    private val receptorBluetooth = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            when (intent?.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_OFF -> principal.post {
+                    if (mantener) {
+                        tareaReconexion?.cancel(false)
+                        val estabaConectado = estado is EstadoConexion.Conectado
+                        liberarEnlace()
+                        if (estabaConectado) onEnlace(false)
+                        estado = EstadoConexion.Reconectando(intento, 0, "Bluetooth apagado: se reconectará al encenderlo")
+                    }
+                }
+                BluetoothAdapter.STATE_ON -> principal.post {
+                    if (mantener) {
+                        intento = 0
+                        abrir()
+                    }
+                }
+            }
+        }
+    }
+
+    init {
+        try {
+            ContextCompat.registerReceiver(
+                context, receptorBluetooth,
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (e: Exception) { }
+    }
+
+    /** Último dispositivo usado en modo Consola (se recuerda aunque se cierre la app). */
+    fun ultimoDispositivoGuardado(): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ULTIMO_DISPOSITIVO, null)
+
+    /**
+     * Al volver a la app (por ejemplo, tras una llamada o con la pantalla bloqueada): si la
+     * conexión debía mantenerse y quedó en error o esperando, reintenta de inmediato.
+     */
+    fun reanudar() {
+        if (!mantener) return
+        if (estado is EstadoConexion.Reconectando || estado is EstadoConexion.Error) {
+            tareaReconexion?.cancel(false)
+            intento = 0
+            abrir()
+        }
+    }
+
     fun dispositivosEmparejados(): List<DispositivoBt> {
         if (!SecurityISO27400.tienePermisos(context)) return emptyList()
         val emparejados = adaptador?.bondedDevices ?: return emptyList()
@@ -139,6 +209,10 @@ class BluetoothIoTManager(private val context: Context) {
     /** Modo NODO (teléfono simulando la caña): servidor RFCOMM. */
     fun iniciarServidor() {
         cerrar()
+        if (!ProtocoloSeguro.claveConfigurada) {
+            estado = EstadoConexion.Error("Falta la clave del nodo: el ADMINISTRADOR debe ingresarla")
+            return
+        }
         rol = ProtocoloSeguro.DIR_NODO
         mantener = true
         intento = 0
@@ -148,8 +222,14 @@ class BluetoothIoTManager(private val context: Context) {
     /** Modo CONSOLA: cliente RFCOMM hacia el HC-05 o el teléfono-nodo. */
     fun conectarA(direccion: String) {
         cerrar()
+        if (!ProtocoloSeguro.claveConfigurada) {
+            estado = EstadoConexion.Error("Falta la clave del nodo: el ADMINISTRADOR debe ingresarla")
+            return
+        }
         rol = ProtocoloSeguro.DIR_APP
         ultimaDireccion = direccion
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(ULTIMO_DISPOSITIVO, direccion).apply()
         mantener = true
         intento = 0
         abrir()

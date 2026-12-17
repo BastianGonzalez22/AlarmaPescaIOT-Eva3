@@ -27,7 +27,9 @@ fun NavegacionApp() {
     val navController = rememberNavController()
     val contexto = LocalContext.current
 
-    val manager = remember { BluetoothIoTManager(contexto.applicationContext) }
+    val manager = remember { BluetoothIoTManager.obtener(contexto) }
+    // Carga la clave del nodo guardada (cifrada) para el protocolo Bluetooth
+    remember { ClavesSeguras.cargarClaveNodo(contexto.applicationContext) }
 
     // ---- Sincronización con almacenamiento externo (store-and-forward) -------------------
     // 1) cada 60 s mientras la app está abierta (sale de inmediato si no hay pendientes)
@@ -48,11 +50,13 @@ fun NavegacionApp() {
         onDispose { if (registrado) cm.unregisterNetworkCallback(callback) }
     }
     LaunchedEffect(redRecuperada) {
-        SincronizadorExterno.sincronizar(contexto.applicationContext)
+        // Al volver la red se intenta de inmediato, sin esperar el próximo reintento programado
+        SincronizadorExterno.sincronizar(contexto.applicationContext, forzar = redRecuperada > 0)
     }
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
+            // Respeta la espera creciente tras fallos (30 s, 1, 2, 5 y 15 min)
             SincronizadorExterno.sincronizar(contexto.applicationContext)
         }
     }

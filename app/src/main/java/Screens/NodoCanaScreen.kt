@@ -79,9 +79,16 @@ fun NodoCanaScreen(
     var ultimoRechazo by remember { mutableStateOf("-") }
 
     // Almacenamiento temporal del nodo: piques guardados hasta que la Consola confirme (AEV)
-    val bootId = remember { String.format("%04X", (1..0xFFFF).random()) }
-    var colaEventos by remember { mutableStateOf(listOf<Pair<Int, Long>>()) }   // (id, instante)
-    var siguienteId by remember { mutableStateOf(1) }
+    // Se guarda en el teléfono: no se pierde al cambiar de modo, rotar o cerrar la app
+    val inicial = remember { cl.inacap.alarmapescaiot.ColaNodoPersistente.cargar(contexto) }
+    val bootId = inicial.bootId
+    var colaEventos by remember { mutableStateOf(inicial.cola) }   // (id, instante)
+    var siguienteId by remember { mutableStateOf(inicial.siguienteId) }
+    LaunchedEffect(colaEventos, siguienteId) {
+        cl.inacap.alarmapescaiot.ColaNodoPersistente.guardar(
+            contexto, cl.inacap.alarmapescaiot.ColaNodoPersistente.Estado(bootId, colaEventos, siguienteId)
+        )
+    }
 
     val pique = inclinado || vibracion >= umbral
     val estadoAlarma: EstadoAlarma = when {

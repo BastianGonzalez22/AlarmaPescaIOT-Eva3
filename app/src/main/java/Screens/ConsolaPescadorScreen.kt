@@ -35,6 +35,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +61,7 @@ import kotlinx.coroutines.delay
 
 private const val ESPERA_ACK_MS = 1500L
 private const val MAX_REINTENTOS_CMD = 3
+private const val VIGENCIA_CMD_MS = 60_000L   // un comando en espera por reconexión caduca al minuto
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,8 +88,8 @@ fun ConsolaPescadorScreen(
     var umbralNodo by remember { mutableStateOf(-1) }
     var ultimoDatoMs by remember { mutableStateOf(0L) }
 
-    var umbralDeseado by remember { mutableStateOf(60f) }
-    var ultimoAck by remember { mutableStateOf("Sin comandos enviados") }
+    var umbralDeseado by rememberSaveable { mutableStateOf(60f) }
+    var ultimoAck by rememberSaveable { mutableStateOf("Sin comandos enviados") }
     var tramasRechazadas by remember { mutableStateOf(0) }
     var ultimoRechazo by remember { mutableStateOf("-") }
     var eventosRecibidos by remember { mutableStateOf(0) }
@@ -99,6 +104,7 @@ fun ConsolaPescadorScreen(
 
     // Comando en curso (se reintenta hasta recibir ACK)
     var comandoPendiente by remember { mutableStateOf<String?>(null) }
+    var comandoDesdeMs by remember { mutableStateOf(0L) }
     var envioN by remember { mutableStateOf(0) }
     var orden by remember { mutableStateOf(0) }
 
@@ -136,6 +142,27 @@ fun ConsolaPescadorScreen(
             pedirPermisos.launch(SecurityISO27400.permisosRequeridos())
         }
         refrescarDispositivos()
+        // Resiliencia ante interrupciones: al volver a la Consola (o reabrir la app) se
+        // reconecta solo al último nodo usado, sin que el usuario tenga que elegirlo de nuevo.
+        val ultimo = manager.ultimoDispositivoGuardado()
+        if (ultimo != null && manager.problemaBluetooth() == null &&
+            (manager.estado is EstadoConexion.Desconectado || manager.estado is EstadoConexion.Error)
+        ) {
+            manager.conectarA(ultimo)
+        }
+    }
+
+    // Al volver de segundo plano (llamada, pantalla bloqueada, otra app) se retoma el enlace
+    val ciclo = LocalLifecycleOwner.current
+    DisposableEffect(ciclo) {
+        val observador = LifecycleEventObserver { _, evento ->
+            if (evento == Lifecycle.Event.ON_START) {
+                manager.reanudar()
+                pendientesSync = bd.contarPendientesSync()
+            }
+        }
+        ciclo.lifecycle.addObserver(observador)
+        onDispose { ciclo.lifecycle.removeObserver(observador) }
     }
 
     // Refresco liviano de la pantalla (1 vez por segundo) y del contador de la cola
@@ -148,8 +175,21 @@ fun ConsolaPescadorScreen(
     }
 
     // Reintento de comandos con confirmación (ACK). Los comandos son idempotentes.
-    LaunchedEffect(comandoPendiente, envioN, orden) {
+    LaunchedEffect(comandoPendiente, envioN, orden, conectado) {
         val cmd = comandoPendiente ?: return@LaunchedEffect
+        // Estado pendiente: si se cae el enlace, el comando espera la reconexión (máx. 60 s)
+        if (!conectado) {
+            if (System.currentTimeMillis() - comandoDesdeMs > VIGENCIA_CMD_MS) {
+                ultimoAck = "Comando $cmd descartado: no se recuperó el enlace en 60 s"
+                bd.registrarEvento(usuario, "ENLACE", "Comando $cmd caducado sin enlace")
+                comandoPendiente = null
+            } else {
+                ultimoAck = "Comando $cmd en espera: se enviará al reconectar"
+                delay(5_000)
+                orden++
+            }
+            return@LaunchedEffect
+        }
         if (envioN > MAX_REINTENTOS_CMD) {
             ultimoAck = "Sin ACK para $cmd tras $MAX_REINTENTOS_CMD intentos (revise el enlace)"
             bd.registrarEvento(usuario, "ENLACE", "Comando $cmd sin confirmación del nodo")
@@ -157,8 +197,14 @@ fun ConsolaPescadorScreen(
             return@LaunchedEffect
         }
         if (!manager.enviar("CMD", cmd)) {
-            ultimoAck = "No hay sesión segura: comando $cmd no enviado"
-            comandoPendiente = null
+            if (System.currentTimeMillis() - comandoDesdeMs > VIGENCIA_CMD_MS) {
+                ultimoAck = "Comando $cmd descartado: sesión segura no disponible en 60 s"
+                comandoPendiente = null
+            } else {
+                ultimoAck = "Comando $cmd en espera: sesión segura no disponible"
+                delay(1_000)
+                orden++
+            }
             return@LaunchedEffect
         }
         ultimoAck = "Esperando ACK de $cmd (intento $envioN)..."
@@ -219,6 +265,10 @@ fun ConsolaPescadorScreen(
             manager.onTrama = {}
             manager.onRechazo = {}
             manager.onEnlace = {}
+            // Al cambiar de pantalla o de modo con un comando sin confirmar, queda registrado
+            comandoPendiente?.let {
+                bd.registrarEvento(usuario, "COMANDO", "$it cancelado al salir de la Consola (sin ACK)")
+            }
         }
     }
 
@@ -234,6 +284,7 @@ fun ConsolaPescadorScreen(
             return
         }
         comandoPendiente = comando
+        comandoDesdeMs = System.currentTimeMillis()
         envioN = 1
         orden++
     }
